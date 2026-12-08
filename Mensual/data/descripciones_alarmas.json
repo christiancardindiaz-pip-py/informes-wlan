@@ -1,0 +1,14 @@
+{
+    "AP Ethernet Link Fault": "Ocurrió esta alarma el 9 de septiembre a las 7:21 am y se clareo a las 8:05 am. Se desconoce la causa ya que el su LS respectivo no se apagó, por lo que se descarta que haya sido esa su causa. Dar seguimiento.",
+    "Power is fault": "Se registraron 12 alarmas del tipo Power is fault. Falla o anomalía en la alimentación eléctrica de la MPU Board 0 del equipo LS_5335_CA_WIFI_Parque_Marti, generando la alarma Power Is Fault.",
+    "Local Device Powered Off": "Ocurren 22 alarmas en el equipo LS5335 del Parque Martí debido a las fallas de AC.",
+    "Port Physical Ethernet Half Duplex Alarm": "Ocurren 102 alarmas de este tipo en la semana, para el caso de los equipos de Majagua y Venezuela, se debe ir al lugar y revisar el puerto, cablería, etc.",
+    "Overlow Input Power of Optical Module": "Ocurren 129 alarmas en la semana, todas fueron momentáneas, acusan a disminución de la señal óptica por fallos de AC o conectores ópticos sucios o en mal estado, revisar. Cabe recordar que muchos hoteles no se encuentran funcionando y gran parte del equipamiento se apaga.",
+    "AP Offline": "Ocurren 1357 alarmas, debido a fallas de AC en su mayoría.",
+    "The Device is Offline": "Ocurrieron 594 alarmas en los LanSwitch debido a las fallas de AC recurrentes.",
+    "Link Down": "Ocurren 285 alarmas de este tipo en la semana. Mayormente Fallos de AC o por acciones del cliente.",
+    "AP Unsecure": "Ocurrió una alarma AP Unsecure pero fue momentánea (solo duro 2 minuto) en el AP#2 del Parque Ceballos. Esta alarma es debido a que un usuario compartió conexión a través de su dispositivo, no es alarmante ya que duro solo 2 minutos.",
+    "Output rate alarm notification": "Verificar el nivel de utilización de la interfaz y, de ser necesario, revisar la distribución del tráfico o la capacidad del enlace.",
+    "Loopback does exist on interface": "Hubo 178 alarmas Loopback does exist on interface pero ya se solucionó por nuestro equipo.",
+    "Crc error alarm notification": "Ocurrieron 141 alarmas de este tipo en la semana. En el caso del equipo del LS2309 del Hospital lleva varias semanas con incidencias que no son numerosas y son momentaneas. En el caso de LS2309 de Venezuela y del Parque de los Enamorados, se debe ir al lugar y revisar."
+}
