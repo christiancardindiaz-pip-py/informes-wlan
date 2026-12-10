@@ -1,583 +1,506 @@
-from pathlib import Path
-import ctypes
+from __future__ import annotations
+
 import os
+from pathlib import Path
+import queue
+import re
 import subprocess
+import sys
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, scrolledtext
 
-from Mensual.generar_informe_mensual import (
-    JSON_DESCRIPCIONES_DEFECTO as JSON_MENSUAL_DEFECTO,
-    PLANTILLA_MENSUAL_DEFECTO,
-    WORD_SALIDA_DEFECTO as SALIDA_MENSUAL_DEFECTO,
-    generar_informe_mensual as ejecutar_mensual,
-)
-from Semanal.generar_informe_semanal import (
-    ARCHIVO_DESCRIPCIONES_DEFECTO as JSON_SEMANAL_DEFECTO,
-    PLANTILLA_WORD_DEFECTO as PLANTILLA_SEMANAL_DEFECTO,
-    WORD_RESULTADO_DEFECTO as SALIDA_SEMANAL_DEFECTO,
-    generar_informe as ejecutar_semanal,
-)
+from Mensual.generar_informe_mensual import generar_informe_mensual
+from Semanal.generar_informe_semanal import generar_informe as generar_informe_semanal
+
+BASE_DIR = Path(__file__).resolve().parent
 
 
-# ==========================================================
-# PALETA Y ESTILO MINIMALISTA INSPIRADO EN APPLE
-# ==========================================================
+def _abrir_archivo_word(ruta_archivo: str | Path) -> None:
+    ruta = Path(ruta_archivo).resolve()
+    if not ruta.exists():
+        raise FileNotFoundError(f"No se encontró el archivo generado: {ruta}")
 
-BG_WINDOW = "#F5F5F7"
-BG_CARD = "#FFFFFF"
-BG_INPUT = "#F9F9FB"
-BORDER_LIGHT = "#E5E5EA"
-TEXT_MAIN = "#1D1D1F"
-TEXT_MUTED = "#6E6E73"
-BLUE_APPLE = "#007AFF"
-BLUE_APPLE_HOVER = "#0062CC"
-SOFT_BLUE_BG = "#EAF3FF"
-
-FONT_FAMILY = "Segoe UI"
+    if sys.platform.startswith("win") and hasattr(os, "startfile"):
+        os.startfile(str(ruta))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(ruta)])
+    else:
+        subprocess.Popen(["xdg-open", str(ruta)])
 
 
-def activar_dpi_windows() -> None:
-    """Mejora la nitidez tipográfica en pantallas con escalado DPI en Windows 11."""
-    if os.name == "nt":
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        except Exception:
-            pass
-
-
-class InformesWLANApp(tk.Tk):
+class InformesWlanApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("Informes WLAN")
-        self.geometry("720x660")
-        self.minsize(640, 580)
-        self.configure(bg=BG_WINDOW)
+        self.title("Generador de Informes WLAN (Semanal / Mensual)")
+        self.geometry("880x760")
+        self.minsize(760, 580)
 
-        self.modo_var = tk.StringVar(value="semanal")
-        self.archivos_excel: list[str] = []
-        self.salida_var = tk.StringVar(value=str(SALIDA_SEMANAL_DEFECTO))
-        self.plantilla_var = tk.StringVar(value=str(PLANTILLA_SEMANAL_DEFECTO))
-        self.json_var = tk.StringVar(value=str(JSON_SEMANAL_DEFECTO))
-        self.abrir_word_var = tk.BooleanVar(value=True)
-        self.avanzado_abierto = False
-        self.procesando = False
+        self.cola_logs: queue.Queue[str] = queue.Queue()
+        self.en_proceso = False
+        self.rutas_dwlan: list[str] = []
 
-        self._configurar_estilos()
-        self._construir_interfaz()
-        self._cambiar_modo()
+        self.var_modo = tk.StringVar(value="semanal")
+        self.var_plantilla = tk.StringVar(value="")
+        self.var_json = tk.StringVar(value="")
+        self.var_ticket_sem = tk.StringVar(value="")
+        self.var_ticket_hist = tk.StringVar(value="")
+        self.var_new_current = tk.StringVar(value="")
+        self.var_current_alarms = tk.StringVar(value="")
+        self.var_salida = tk.StringVar(value="")
 
-    def _configurar_estilos(self) -> None:
-        estilo = ttk.Style(self)
-        estilo.theme_use("clam")
+        self._construir_ui()
+        self._configurar_scroll_rueda()
+        self._aplicar_valores_defecto_modo()
+        self.after(100, self._procesar_cola_logs)
 
-        estilo.configure("App.TFrame", background=BG_WINDOW)
-        estilo.configure("Card.TFrame", background=BG_CARD)
+    def _construir_ui(self) -> None:
+        self.canvas = tk.Canvas(self, highlightthickness=0)
+        self.scrollbar = tk.Scrollbar(
+            self, orient="vertical", command=self.canvas.yview
+        )
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
 
-        estilo.configure(
-            "Titulo.TLabel",
-            background=BG_WINDOW,
-            foreground=TEXT_MAIN,
-            font=(FONT_FAMILY, 20, "bold"),
-        )
-        estilo.configure(
-            "Subtitulo.TLabel",
-            background=BG_WINDOW,
-            foreground=TEXT_MUTED,
-            font=(FONT_FAMILY, 10),
-        )
-        estilo.configure(
-            "Seccion.TLabel",
-            background=BG_CARD,
-            foreground=TEXT_MAIN,
-            font=(FONT_FAMILY, 11, "bold"),
-        )
-        estilo.configure(
-            "Ayuda.TLabel",
-            background=BG_CARD,
-            foreground=TEXT_MUTED,
-            font=(FONT_FAMILY, 9),
-        )
-        estilo.configure(
-            "Ruta.TEntry",
-            fieldbackground=BG_INPUT,
-            foreground=TEXT_MAIN,
-            bordercolor=BORDER_LIGHT,
-            lightcolor=BORDER_LIGHT,
-            darkcolor=BORDER_LIGHT,
-            padding=7,
-            font=(FONT_FAMILY, 9),
-        )
-        estilo.configure(
-            "Secundario.TButton",
-            background="#EFEFF4",
-            foreground=TEXT_MAIN,
-            bordercolor=BORDER_LIGHT,
-            font=(FONT_FAMILY, 9, "bold"),
-            padding=(12, 6),
-        )
-        estilo.map(
-            "Secundario.TButton",
-            background=[("active", "#E5E5EA")],
-        )
-        estilo.configure(
-            "Primario.TButton",
-            background=BLUE_APPLE,
-            foreground="#FFFFFF",
-            bordercolor=BLUE_APPLE,
-            font=(FONT_FAMILY, 10, "bold"),
-            padding=(20, 9),
-        )
-        estilo.map(
-            "Primario.TButton",
-            background=[("active", BLUE_APPLE_HOVER), ("disabled", "#9EC9FF")],
+        self.scrollbar.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+
+        self.contenedor = tk.Frame(self.canvas)
+        self.ventana_id = self.canvas.create_window(
+            (0, 0), window=self.contenedor, anchor="nw"
         )
 
-    def _crear_tarjeta(self, padre: tk.Widget) -> tk.Frame:
-        return tk.Frame(
-            padre,
-            bg=BG_CARD,
-            highlightbackground=BORDER_LIGHT,
-            highlightthickness=1,
-            padx=18,
-            pady=14,
+        self.contenedor.bind("<Configure>", self._actualizar_scroll_region)
+        self.canvas.bind("<Configure>", self._ajustar_ancho_contenedor)
+
+        pad_x = 12
+        pad_y = 5
+
+        # --- Tipo de informe ---
+        marco_modo = tk.LabelFrame(
+            self.contenedor, text="Tipo de Informe", padx=10, pady=8
         )
+        marco_modo.pack(fill="x", padx=pad_x, pady=(10, 6))
 
-    def _construir_interfaz(self) -> None:
-        raiz = ttk.Frame(self, style="App.TFrame", padding=24)
-        raiz.pack(fill="both", expand=True)
+        tk.Radiobutton(
+            marco_modo,
+            text="Informe Semanal (DA_WLAN* + plantilla_semanal.docx)",
+            variable=self.var_modo,
+            value="semanal",
+            command=self._aplicar_valores_defecto_modo,
+        ).pack(side="left", padx=(0, 20))
 
-        # Encabezado limpio estilo Apple
-        ttk.Label(raiz, text="Informes WLAN", style="Titulo.TLabel").pack(anchor="w")
-        ttk.Label(
-            raiz,
-            text="Automatización de reportes semanales y mensuales en Word",
-            style="Subtitulo.TLabel",
-        ).pack(anchor="w", pady=(2, 16))
-
-        # Tarjeta 1: Selección de modo (Semanal / Mensual)
-        tarjeta_modo = self._crear_tarjeta(raiz)
-        tarjeta_modo.pack(fill="x", pady=(0, 12))
-
-        ttk.Label(tarjeta_modo, text="Modalidad del informe", style="Seccion.TLabel").pack(
-            anchor="w"
-        )
-
-        fila_modo = tk.Frame(tarjeta_modo, bg=BG_CARD)
-        fila_modo.pack(anchor="w", pady=(8, 0))
-
-        for etiqueta, valor in (
-            ("Informe Semanal (1 Excel)", "semanal"),
-            ("Informe Mensual (Varios Excel)", "mensual"),
-        ):
-            tk.Radiobutton(
-                fila_modo,
-                text=etiqueta,
-                variable=self.modo_var,
-                value=valor,
-                command=self._cambiar_modo,
-                bg=BG_CARD,
-                fg=TEXT_MAIN,
-                activebackground=BG_CARD,
-                activeforeground=BLUE_APPLE,
-                selectcolor=SOFT_BLUE_BG,
-                font=(FONT_FAMILY, 10),
-                cursor="hand2",
-            ).pack(side="left", padx=(0, 28))
-
-        # Tarjeta 2: Carga de archivos Excel según elección
-        tarjeta_excel = self._crear_tarjeta(raiz)
-        tarjeta_excel.pack(fill="x", pady=(0, 12))
-
-        cab_excel = tk.Frame(tarjeta_excel, bg=BG_CARD)
-        cab_excel.pack(fill="x")
-
-        self.lbl_titulo_excel = ttk.Label(
-            cab_excel, text="Archivo Excel de entrada", style="Seccion.TLabel"
-        )
-        self.lbl_titulo_excel.pack(side="left")
-
-        ttk.Button(
-            cab_excel,
-            text="Limpiar",
-            style="Secundario.TButton",
-            command=self._limpiar_archivos,
-        ).pack(side="right", padx=(6, 0))
-
-        self.btn_cargar_excel = ttk.Button(
-            cab_excel,
-            text="Seleccionar Excel...",
-            style="Secundario.TButton",
-            command=self._seleccionar_excel,
-        )
-        self.btn_cargar_excel.pack(side="right")
-
-        self.lbl_ayuda_excel = ttk.Label(
-            tarjeta_excel,
-            text="",
-            style="Ayuda.TLabel",
-        )
-        self.lbl_ayuda_excel.pack(anchor="w", pady=(4, 8))
-
-        self.listbox_excel = tk.Listbox(
-            tarjeta_excel,
-            height=3,
-            bg=BG_INPUT,
-            fg=TEXT_MAIN,
-            selectbackground=SOFT_BLUE_BG,
-            selectforeground=TEXT_MAIN,
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground=BORDER_LIGHT,
-            font=(FONT_FAMILY, 9),
-        )
-        self.listbox_excel.pack(fill="x")
-
-        # Tarjeta 3: Destino del Word resultante
-        tarjeta_salida = self._crear_tarjeta(raiz)
-        tarjeta_salida.pack(fill="x", pady=(0, 12))
-
-        ttk.Label(
-            tarjeta_salida, text="Guardar Word resultante en", style="Seccion.TLabel"
-        ).pack(anchor="w", pady=(0, 8))
-
-        fila_salida = tk.Frame(tarjeta_salida, bg=BG_CARD)
-        fila_salida.pack(fill="x")
-
-        ttk.Entry(
-            fila_salida, textvariable=self.salida_var, style="Ruta.TEntry"
-        ).pack(side="left", fill="x", expand=True, padx=(0, 8))
-
-        ttk.Button(
-            fila_salida,
-            text="Guardar como...",
-            style="Secundario.TButton",
-            command=self._elegir_guardado_word,
-        ).pack(side="right")
-
-        # Sección colapsable de plantilla y JSON
-        self.lbl_toggle_avanzado = tk.Label(
-            raiz,
-            text="▸ Rutas de plantilla y JSON (opcional)",
-            bg=BG_WINDOW,
-            fg=BLUE_APPLE,
-            font=(FONT_FAMILY, 9, "bold"),
-            cursor="hand2",
-        )
-        self.lbl_toggle_avanzado.pack(anchor="w", pady=(0, 6))
-        self.lbl_toggle_avanzado.bind("<Button-1>", lambda _e: self._toggle_avanzado())
-
-        self.tarjeta_avanzado = self._crear_tarjeta(raiz)
-        self._construir_avanzado(self.tarjeta_avanzado)
-
-        # Tarjeta 4: Consola de progreso
-        self.tarjeta_log = self._crear_tarjeta(raiz)
-        self.tarjeta_log.pack(fill="both", expand=True, pady=(0, 14))
-
-        ttk.Label(
-            self.tarjeta_log, text="Registro de ejecución", style="Seccion.TLabel"
-        ).pack(anchor="w", pady=(0, 6))
-
-        self.texto_log = tk.Text(
-            self.tarjeta_log,
-            height=6,
-            bg=BG_INPUT,
-            fg=TEXT_MAIN,
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground=BORDER_LIGHT,
-            font=("Consolas", 9),
-            state="disabled",
-            wrap="word",
-        )
-        self.texto_log.pack(fill="both", expand=True)
-
-        # Barra inferior de acciones
-        barra_inferior = tk.Frame(raiz, bg=BG_WINDOW)
-        barra_inferior.pack(fill="x")
-
-        ttk.Button(
-            barra_inferior,
-            text="Abrir carpeta de destino",
-            style="Secundario.TButton",
-            command=self._abrir_carpeta_destino,
+        tk.Radiobutton(
+            marco_modo,
+            text="Informe Mensual (múltiples DA_WLAN* + plantilla_mensual.docx)",
+            variable=self.var_modo,
+            value="mensual",
+            command=self._aplicar_valores_defecto_modo,
         ).pack(side="left")
 
-        tk.Checkbutton(
-            barra_inferior,
-            text="Abrir Word al terminar",
-            variable=self.abrir_word_var,
-            bg=BG_WINDOW,
-            fg=TEXT_MAIN,
-            activebackground=BG_WINDOW,
-            activeforeground=BLUE_APPLE,
-            selectcolor=SOFT_BLUE_BG,
-            font=(FONT_FAMILY, 9),
-            cursor="hand2",
-        ).pack(side="left", padx=(14, 0))
-
-        self.btn_generar = ttk.Button(
-            barra_inferior,
-            text="Generar informe",
-            style="Primario.TButton",
-            command=self._iniciar_proceso,
+        # --- Sección DA_WLAN* uno debajo del otro ---
+        marco_dwlan = tk.LabelFrame(
+            self.contenedor,
+            text="Archivos DA_WLAN* (uno por línea)",
+            padx=10,
+            pady=8,
         )
-        self.btn_generar.pack(side="right")
+        marco_dwlan.pack(fill="x", padx=pad_x, pady=6)
+        marco_dwlan.columnconfigure(0, weight=1)
 
-    def _construir_avanzado(self, padre: tk.Frame) -> None:
-        ttk.Label(padre, text="Plantilla Word (.docx)", style="Ayuda.TLabel").pack(
-            anchor="w"
+        self.lista_dwlan = tk.Listbox(
+            marco_dwlan, height=4, selectmode=tk.EXTENDED, activestyle="none"
         )
-        fila_plantilla = tk.Frame(padre, bg=BG_CARD)
-        fila_plantilla.pack(fill="x", pady=(2, 8))
-        ttk.Entry(
-            fila_plantilla, textvariable=self.plantilla_var, style="Ruta.TEntry"
-        ).pack(side="left", fill="x", expand=True, padx=(0, 8))
-        ttk.Button(
-            fila_plantilla,
-            text="Buscar...",
-            style="Secundario.TButton",
-            command=lambda: self._buscar_archivo(
-                self.plantilla_var, [("Documento Word", "*.docx")]
-            ),
-        ).pack(side="right")
+        self.lista_dwlan.grid(row=0, column=0, rowspan=3, sticky="nsew", padx=(0, 8))
 
-        ttk.Label(
-            padre, text="Descripciones de alarmas (.json)", style="Ayuda.TLabel"
-        ).pack(anchor="w")
-        fila_json = tk.Frame(padre, bg=BG_CARD)
-        fila_json.pack(fill="x", pady=(2, 0))
-        ttk.Entry(fila_json, textvariable=self.json_var, style="Ruta.TEntry").pack(
-            side="left", fill="x", expand=True, padx=(0, 8)
+        scroll_dwlan = tk.Scrollbar(
+            marco_dwlan, orient="vertical", command=self.lista_dwlan.yview
         )
-        ttk.Button(
-            fila_json,
-            text="Buscar...",
-            style="Secundario.TButton",
-            command=lambda: self._buscar_archivo(
-                self.json_var, [("Archivo JSON", "*.json")]
-            ),
-        ).pack(side="right")
+        scroll_dwlan.grid(row=0, column=1, rowspan=3, sticky="ns", padx=(0, 8))
+        self.lista_dwlan.configure(yscrollcommand=scroll_dwlan.set)
 
-    def _toggle_avanzado(self) -> None:
-        self.avanzado_abierto = not self.avanzado_abierto
-        if self.avanzado_abierto:
-            self.lbl_toggle_avanzado.configure(
-                text="▾ Rutas de plantilla y JSON (opcional)"
-            )
-            self.tarjeta_avanzado.pack(fill="x", pady=(0, 12), before=self.tarjeta_log)
+        tk.Button(
+            marco_dwlan,
+            text="Seleccionar / Añadir...",
+            command=self._elegir_dwlan,
+            padx=8,
+        ).grid(row=0, column=2, sticky="ew", pady=(0, 4))
+
+        tk.Button(
+            marco_dwlan,
+            text="Quitar seleccionado",
+            command=self._quitar_dwlan_seleccionado,
+            padx=8,
+        ).grid(row=1, column=2, sticky="ew", pady=2)
+
+        tk.Button(
+            marco_dwlan,
+            text="Limpiar lista",
+            command=self._limpiar_lista_dwlan,
+            padx=8,
+        ).grid(row=2, column=2, sticky="ew", pady=(4, 0))
+
+        # --- Demás archivos de entrada y salida ---
+        marco_archivos = tk.LabelFrame(
+            self.contenedor, text="Archivos de Entrada y Salida", padx=10, pady=8
+        )
+        marco_archivos.pack(fill="x", padx=pad_x, pady=6)
+        marco_archivos.columnconfigure(1, weight=1)
+
+        self._agregar_fila_archivo(
+            marco_archivos, 0, "Plantilla Word:", self.var_plantilla, self._elegir_plantilla
+        )
+        self._agregar_fila_archivo(
+            marco_archivos, 1, "JSON Alarmas:", self.var_json, self._elegir_json
+        )
+        self._agregar_fila_archivo(
+            marco_archivos,
+            2,
+            "Tickets Semanales (ticket_sem):",
+            self.var_ticket_sem,
+            self._elegir_ticket_sem,
+        )
+        self._agregar_fila_archivo(
+            marco_archivos,
+            3,
+            "Tickets Históricos (ticket_hist):",
+            self.var_ticket_hist,
+            self._elegir_ticket_hist,
+        )
+        self._agregar_fila_archivo(
+            marco_archivos,
+            4,
+            "Alarmas LS (NewCurrent*):",
+            self.var_new_current,
+            self._elegir_new_current,
+        )
+        self._agregar_fila_archivo(
+            marco_archivos,
+            5,
+            "Alarmas AP (CurrentAlarms*):",
+            self.var_current_alarms,
+            self._elegir_current_alarms,
+        )
+        self._agregar_fila_archivo(
+            marco_archivos,
+            6,
+            "Archivo Word Salida:",
+            self.var_salida,
+            self._elegir_salida,
+        )
+
+        # --- Botones de acción ---
+        marco_acciones = tk.Frame(self.contenedor, padx=10, pady=6)
+        marco_acciones.pack(fill="x", padx=pad_x)
+
+        self.btn_generar = tk.Button(
+            marco_acciones,
+            text="Generar y Abrir Word",
+            command=self._iniciar_generacion,
+            padx=16,
+            pady=6,
+        )
+        self.btn_generar.pack(side="left")
+
+        tk.Button(
+            marco_acciones,
+            text="Limpiar Log",
+            command=self._limpiar_log,
+            padx=12,
+            pady=6,
+        ).pack(side="left", padx=(10, 0))
+
+        # --- Registro de progreso ---
+        marco_log = tk.LabelFrame(
+            self.contenedor, text="Registro de Progreso", padx=10, pady=6
+        )
+        marco_log.pack(fill="both", expand=True, padx=pad_x, pady=(4, pad_y + 8))
+
+        self.txt_log = scrolledtext.ScrolledText(
+            marco_log, height=12, state="disabled", wrap="word", font=("Consolas", 9)
+        )
+        self.txt_log.pack(fill="both", expand=True)
+
+    def _actualizar_scroll_region(self, _event=None) -> None:
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def _ajustar_ancho_contenedor(self, event) -> None:
+        self.canvas.itemconfigure(self.ventana_id, width=event.width)
+
+    def _on_mousewheel(self, event) -> None:
+        if event.num == 4:
+            self.canvas.yview_scroll(-3, "units")
+        elif event.num == 5:
+            self.canvas.yview_scroll(3, "units")
         else:
-            self.lbl_toggle_avanzado.configure(
-                text="▸ Rutas de plantilla y JSON (opcional)"
-            )
-            self.tarjeta_avanzado.pack_forget()
+            pasos = int(-1 * (event.delta / 120)) if event.delta else 0
+            if pasos == 0 and event.delta:
+                pasos = -1 if event.delta > 0 else 1
+            self.canvas.yview_scroll(pasos * 3, "units")
 
-    def _cambiar_modo(self) -> None:
-        if self.modo_var.get() == "mensual":
-            self.lbl_titulo_excel.configure(
-                text="Archivos Excel de entrada (mensual)"
-            )
-            self.lbl_ayuda_excel.configure(
-                text="Selecciona uno o varios archivos DA_WLAN_*.xls* para consolidar el mes."
-            )
-            self.btn_cargar_excel.configure(text="Seleccionar archivos...")
-            self.salida_var.set(str(SALIDA_MENSUAL_DEFECTO))
-            self.plantilla_var.set(str(PLANTILLA_MENSUAL_DEFECTO))
-            self.json_var.set(str(JSON_MENSUAL_DEFECTO))
-        else:
-            self.lbl_titulo_excel.configure(
-                text="Archivo Excel de entrada (semanal — solo 1 archivo)"
-            )
-            self.lbl_ayuda_excel.configure(
-                text="Selecciona un único archivo DA_WLAN_*.xls* para el informe semanal."
-            )
-            self.btn_cargar_excel.configure(text="Seleccionar 1 archivo...")
-            self.salida_var.set(str(SALIDA_SEMANAL_DEFECTO))
-            self.plantilla_var.set(str(PLANTILLA_SEMANAL_DEFECTO))
-            self.json_var.set(str(JSON_SEMANAL_DEFECTO))
-            if len(self.archivos_excel) > 1:
-                self.archivos_excel = [self.archivos_excel[0]]
-                self._refrescar_lista()
+    def _vincular_rueda_recursivo(self, widget) -> None:
+        widget.bind("<MouseWheel>", self._on_mousewheel, add="+")
+        widget.bind("<Button-4>", self._on_mousewheel, add="+")
+        widget.bind("<Button-5>", self._on_mousewheel, add="+")
+        for hijo in widget.winfo_children():
+            self._vincular_rueda_recursivo(hijo)
 
-    def _seleccionar_excel(self) -> None:
-        filtros = [
-            ("Excel WLAN", "DA_WLAN_*.xls;DA_WLAN_*.xlsx"),
-            ("Archivos Excel", "*.xls;*.xlsx"),
-        ]
-        if self.modo_var.get() == "semanal":
-            archivo = filedialog.askopenfilename(
-                title="Seleccionar un único Excel semanal",
-                filetypes=filtros,
-            )
-            if archivo:
-                self.archivos_excel = [archivo]
-                self._refrescar_lista()
-        else:
-            archivos = filedialog.askopenfilenames(
-                title="Seleccionar archivos Excel mensuales",
-                filetypes=filtros,
-            )
-            if archivos:
-                existentes = set(self.archivos_excel)
-                for ruta in archivos:
-                    if ruta not in existentes:
-                        self.archivos_excel.append(ruta)
-                        existentes.add(ruta)
-                self._refrescar_lista()
+    def _configurar_scroll_rueda(self) -> None:
+        self._vincular_rueda_recursivo(self)
 
-    def _limpiar_archivos(self) -> None:
-        self.archivos_excel.clear()
-        self._refrescar_lista()
+    def _refrescar_lista_dwlan(self) -> None:
+        self.lista_dwlan.delete(0, "end")
+        for ruta in self.rutas_dwlan:
+            self.lista_dwlan.insert("end", ruta)
 
-    def _refrescar_lista(self) -> None:
-        self.listbox_excel.delete(0, tk.END)
-        for ruta in self.archivos_excel:
-            self.listbox_excel.insert(tk.END, ruta)
-
-    def _elegir_guardado_word(self) -> None:
-        nombre_defecto = (
-            "WLAN_mensual.docx"
-            if self.modo_var.get() == "mensual"
-            else "WLAN_semanal.docx"
-        )
-        ruta = filedialog.asksaveasfilename(
-            title="Guardar Word resultante",
-            initialfile=nombre_defecto,
-            defaultextension=".docx",
-            filetypes=[("Documento de Word", "*.docx")],
-        )
-        if ruta:
-            self.salida_var.set(ruta)
-
-    def _buscar_archivo(
-        self, variable: tk.StringVar, filetypes: list[tuple[str, str]]
-    ) -> None:
-        ruta = filedialog.askopenfilename(filetypes=filetypes)
-        if ruta:
-            variable.set(ruta)
-
-    def _escribir_log(self, mensaje: str) -> None:
-        def _agregar() -> None:
-            self.texto_log.configure(state="normal")
-            self.texto_log.insert(tk.END, mensaje + "\n")
-            self.texto_log.see(tk.END)
-            self.texto_log.configure(state="disabled")
-
-        self.after(0, _agregar)
-
-    def _abrir_carpeta_destino(self) -> None:
-        destino = Path(self.salida_var.get()).resolve().parent
-        destino.mkdir(parents=True, exist_ok=True)
-        if os.name == "nt":
-            os.startfile(str(destino))  # type: ignore[attr-defined]
-        else:
-            subprocess.Popen(["xdg-open", str(destino)])
-
-    def _abrir_archivo_word(self, ruta_archivo: str | Path) -> None:
-        ruta_resuelta = Path(ruta_archivo).resolve()
-        if not ruta_resuelta.exists():
-            return
-        try:
-            if os.name == "nt":
-                os.startfile(str(ruta_resuelta))  # type: ignore[attr-defined]
-            else:
-                subprocess.Popen(["xdg-open", str(ruta_resuelta)])
-        except Exception as error:
-            self._escribir_log(f"[AVISO] No se pudo abrir el Word automáticamente: {error}")
-
-    def _iniciar_proceso(self) -> None:
-        if self.procesando:
-            return
-        if not self.archivos_excel:
-            messagebox.showwarning(
-                "Archivo requerido",
-                "Selecciona al menos un archivo Excel antes de generar el informe.",
-            )
-            return
-        if self.modo_var.get() == "semanal" and len(self.archivos_excel) != 1:
-            messagebox.showwarning(
-                "Un solo archivo requerido",
-                "En el informe semanal solo se permite adjuntar un único archivo Excel.",
-            )
-            return
-
-        salida = self.salida_var.get().strip()
-        if not salida:
-            messagebox.showwarning(
-                "Destino requerido",
-                "Indica dónde deseas guardar el archivo Word resultante.",
-            )
-            return
-
-        self.procesando = True
-        self.btn_generar.configure(state="disabled", text="Generando...")
-
-        modo = self.modo_var.get()
-        archivos = list(self.archivos_excel)
-        plantilla = self.plantilla_var.get().strip() or None
-        json_desc = self.json_var.get().strip() or None
-        debe_abrir_word = bool(self.abrir_word_var.get())
-
-        threading.Thread(
-            target=self._ejecutar_en_segundo_plano,
-            args=(modo, archivos, plantilla, json_desc, salida, debe_abrir_word),
-            daemon=True,
-        ).start()
-
-    def _ejecutar_en_segundo_plano(
+    def _agregar_fila_archivo(
         self,
-        modo: str,
-        archivos: list[str],
-        plantilla: str | None,
-        json_desc: str | None,
-        salida: str,
-        debe_abrir_word: bool,
+        parent: tk.LabelFrame,
+        fila: int,
+        etiqueta: str,
+        variable: tk.StringVar,
+        comando_examinar,
     ) -> None:
+        tk.Label(parent, text=etiqueta, anchor="w").grid(
+            row=fila, column=0, sticky="w", padx=(0, 8), pady=3
+        )
+        tk.Entry(parent, textvariable=variable).grid(
+            row=fila, column=1, sticky="ew", pady=3
+        )
+        tk.Button(parent, text="Examinar...", command=comando_examinar, padx=8).grid(
+            row=fila, column=2, sticky="e", padx=(8, 0), pady=3
+        )
+
+    def _buscar_patron(self, carpetas: list[Path], patron: str) -> list[str]:
+        hallados: list[str] = []
+        for c in carpetas:
+            if c.exists():
+                for p in sorted(c.glob(patron)):
+                    if p.is_file() and not p.name.startswith("~$"):
+                        hallados.append(str(p.resolve()))
+        return hallados
+
+    def _aplicar_valores_defecto_modo(self) -> None:
+        es_semanal = self.var_modo.get() == "semanal"
+        sub = BASE_DIR / ("Semanal" if es_semanal else "Mensual")
+        datos = sub / "data"
+        salida_def = sub / "output" / (
+            "WLAN_semanal.docx" if es_semanal else "WLAN_mensual.docx"
+        )
+        plantilla_def = datos / (
+            "plantilla_semanal.docx" if es_semanal else "plantilla_mensual.docx"
+        )
+        json_def = datos / "descripciones_alarmas.json"
+
+        carpetas_busqueda = [datos, sub, BASE_DIR, BASE_DIR / "data"]
+
+        dwlans = self._buscar_patron(carpetas_busqueda, "DA_WLAN*.xls*")
+        if es_semanal:
+            self.rutas_dwlan = [dwlans[0]] if dwlans else []
+        else:
+            self.rutas_dwlan = dwlans
+        self._refrescar_lista_dwlan()
+
+        self.var_plantilla.set(str(plantilla_def) if plantilla_def.exists() else "")
+        self.var_json.set(str(json_def) if json_def.exists() else "")
+
+        t_sem = self._buscar_patron(carpetas_busqueda, "ticket_sem*.xls*")
+        t_hist = self._buscar_patron(carpetas_busqueda, "ticket_hist*.xls*")
+        nc = self._buscar_patron(carpetas_busqueda, "NewCurrent*.xls*")
+        ca = self._buscar_patron(carpetas_busqueda, "CurrentAlarms*.xlsx") + self._buscar_patron(
+            carpetas_busqueda, "CurrentAlarms*.xls"
+        )
+
+        self.var_ticket_sem.set(t_sem[0] if t_sem else "")
+        self.var_ticket_hist.set(t_hist[0] if t_hist else "")
+        self.var_new_current.set(nc[0] if nc else "")
+        self.var_current_alarms.set(ca[0] if ca else "")
+        self.var_salida.set(str(salida_def))
+        self._configurar_scroll_rueda()
+
+    def _elegir_dwlan(self) -> None:
+        tipos = [("Archivos Excel", "*.xls *.xlsx"), ("Todos los archivos", "*.*")]
+        if self.var_modo.get() == "semanal":
+            elegido = filedialog.askopenfilename(title="Seleccionar DA_WLAN*", filetypes=tipos)
+            if elegido:
+                self.rutas_dwlan = [str(Path(elegido).resolve())]
+                self._refrescar_lista_dwlan()
+        else:
+            elegidos = filedialog.askopenfilenames(
+                title="Seleccionar uno o más DA_WLAN*", filetypes=tipos
+            )
+            if elegidos:
+                existentes = set(self.rutas_dwlan)
+                for item in elegidos:
+                    res = str(Path(item).resolve())
+                    if res not in existentes:
+                        existentes.add(res)
+                        self.rutas_dwlan.append(res)
+                self._refrescar_lista_dwlan()
+
+    def _quitar_dwlan_seleccionado(self) -> None:
+        seleccion = list(self.lista_dwlan.curselection())
+        if not seleccion:
+            return
+        for idx in reversed(seleccion):
+            if 0 <= idx < len(self.rutas_dwlan):
+                del self.rutas_dwlan[idx]
+        self._refrescar_lista_dwlan()
+
+    def _limpiar_lista_dwlan(self) -> None:
+        self.rutas_dwlan.clear()
+        self._refrescar_lista_dwlan()
+
+    def _elegir_plantilla(self) -> None:
+        elegido = filedialog.askopenfilename(
+            title="Seleccionar plantilla Word",
+            filetypes=[("Documento Word", "*.docx"), ("Todos los archivos", "*.*")],
+        )
+        if elegido:
+            self.var_plantilla.set(elegido)
+
+    def _elegir_json(self) -> None:
+        elegido = filedialog.askopenfilename(
+            title="Seleccionar descripciones_alarmas.json",
+            filetypes=[("Archivo JSON", "*.json"), ("Todos los archivos", "*.*")],
+        )
+        if elegido:
+            self.var_json.set(elegido)
+
+    def _elegir_ticket_sem(self) -> None:
+        elegido = filedialog.askopenfilename(
+            title="Seleccionar ticket_sem",
+            filetypes=[("Archivos Excel", "*.xls *.xlsx"), ("Todos los archivos", "*.*")],
+        )
+        if elegido:
+            self.var_ticket_sem.set(elegido)
+
+    def _elegir_ticket_hist(self) -> None:
+        elegido = filedialog.askopenfilename(
+            title="Seleccionar ticket_hist",
+            filetypes=[("Archivos Excel", "*.xls *.xlsx"), ("Todos los archivos", "*.*")],
+        )
+        if elegido:
+            self.var_ticket_hist.set(elegido)
+
+    def _elegir_new_current(self) -> None:
+        elegido = filedialog.askopenfilename(
+            title="Seleccionar NewCurrent* (Alarmas LS)",
+            filetypes=[("Archivos Excel", "*.xls *.xlsx"), ("Todos los archivos", "*.*")],
+        )
+        if elegido:
+            self.var_new_current.set(elegido)
+
+    def _elegir_current_alarms(self) -> None:
+        elegido = filedialog.askopenfilename(
+            title="Seleccionar CurrentAlarms* (Alarmas AP)",
+            filetypes=[("Archivos Excel", "*.xlsx *.xls"), ("Todos los archivos", "*.*")],
+        )
+        if elegido:
+            self.var_current_alarms.set(elegido)
+
+    def _elegir_salida(self) -> None:
+        elegido = filedialog.asksaveasfilename(
+            title="Guardar informe Word como",
+            defaultextension=".docx",
+            filetypes=[("Documento Word", "*.docx")],
+        )
+        if elegido:
+            self.var_salida.set(elegido)
+
+    def _log_threadsafe(self, msg: str) -> None:
+        self.cola_logs.put(str(msg))
+
+    def _procesar_cola_logs(self) -> None:
+        while not self.cola_logs.empty():
+            msg = self.cola_logs.get_nowait()
+            self.txt_log.configure(state="normal")
+            self.txt_log.insert("end", msg + "\n")
+            self.txt_log.see("end")
+            self.txt_log.configure(state="disabled")
+        self.after(100, self._procesar_cola_logs)
+
+    def _limpiar_log(self) -> None:
+        self.txt_log.configure(state="normal")
+        self.txt_log.delete("1.0", "end")
+        self.txt_log.configure(state="disabled")
+
+    def _iniciar_generacion(self) -> None:
+        if self.en_proceso:
+            return
+
+        if not self.rutas_dwlan:
+            messagebox.showwarning(
+                "Falta archivo", "Selecciona al menos un archivo DA_WLAN*."
+            )
+            return
+
+        rutas_dwlan = list(self.rutas_dwlan)
+        modo = self.var_modo.get()
+        plantilla = self.var_plantilla.get().strip() or None
+        json_path = self.var_json.get().strip() or None
+        ticket_sem = self.var_ticket_sem.get().strip() or None
+        ticket_hist = self.var_ticket_hist.get().strip() or None
+        new_current = self.var_new_current.get().strip() or None
+        current_alarms = self.var_current_alarms.get().strip() or None
+        salida = self.var_salida.get().strip() or None
+
+        self.en_proceso = True
+        self.btn_generar.configure(state="disabled")
+        self._log_threadsafe(f"--- Iniciando generación ({modo}) ---")
+
+        def tarea() -> None:
+            try:
+                if modo == "semanal":
+                    resultado = generar_informe_semanal(
+                        ruta_excel=rutas_dwlan[0],
+                        ruta_plantilla=plantilla,
+                        archivo_descripciones=json_path,
+                        ruta_salida=salida,
+                        progreso_cb=self._log_threadsafe,
+                        ruta_ticket_sem=ticket_sem,
+                        ruta_ticket_hist=ticket_hist,
+                        ruta_new_current=new_current,
+                        ruta_current_alarms=current_alarms,
+                    )
+                else:
+                    resultado = generar_informe_mensual(
+                        rutas_excel=rutas_dwlan,
+                        ruta_plantilla=plantilla,
+                        ruta_json=json_path,
+                        ruta_salida=salida,
+                        progreso_cb=self._log_threadsafe,
+                        ruta_ticket_sem=ticket_sem,
+                        ruta_ticket_hist=ticket_hist,
+                        ruta_new_current=new_current,
+                        ruta_current_alarms=current_alarms,
+                    )
+                self.after(0, lambda: self._finalizar_ok(str(resultado)))
+            except Exception as exc:
+                self.after(0, lambda err=str(exc): self._finalizar_error(err))
+
+        threading.Thread(target=tarea, daemon=True).start()
+
+    def _finalizar_ok(self, ruta_resultado: str) -> None:
+        self.en_proceso = False
+        self.btn_generar.configure(state="normal")
+        self._log_threadsafe(f"[OK] Generado: {ruta_resultado}")
         try:
-            self._escribir_log("=== Iniciando generación del informe ===")
-            if modo == "mensual":
-                archivo_final = ejecutar_mensual(
-                    rutas_excel=archivos,
-                    ruta_plantilla=plantilla,
-                    ruta_json=json_desc,
-                    ruta_salida=salida,
-                    progreso_cb=self._escribir_log,
-                )
-            else:
-                archivo_final = ejecutar_semanal(
-                    ruta_excel=archivos[0],
-                    ruta_plantilla=plantilla,
-                    archivo_descripciones=json_desc,
-                    ruta_salida=salida,
-                    progreso_cb=self._escribir_log,
-                )
+            _abrir_archivo_word(ruta_resultado)
+            self._log_threadsafe("Abriendo documento Word automáticamente...")
+        except Exception as exc_open:
+            self._log_threadsafe(f"[AVISO] No se pudo abrir el Word automáticamente: {exc_open}")
+        messagebox.showinfo(
+            "Informe generado",
+            f"El informe se guardó y se abrió automáticamente:\n{ruta_resultado}",
+        )
 
-            if debe_abrir_word:
-                self._escribir_log(f"Abriendo documento generado: {archivo_final}")
-                self.after(0, lambda p=archivo_final: self._abrir_archivo_word(p))
-
-            self.after(
-                0,
-                lambda: messagebox.showinfo(
-                    "Informe completado",
-                    f"El archivo Word se generó correctamente en:\n{archivo_final}",
-                ),
-            )
-        except Exception as error:
-            self._escribir_log(f"[ERROR] {error}")
-            self.after(
-                0,
-                lambda: messagebox.showerror("Error al generar informe", str(error)),
-            )
-        finally:
-            self.after(0, self._finalizar_estado)
-
-    def _finalizar_estado(self) -> None:
-        self.procesando = False
-        self.btn_generar.configure(state="normal", text="Generar informe")
+    def _finalizar_error(self, mensaje_error: str) -> None:
+        self.en_proceso = False
+        self.btn_generar.configure(state="normal")
+        self._log_threadsafe(f"[ERROR] {mensaje_error}")
+        messagebox.showerror("Error al generar informe", mensaje_error)
 
 
 if __name__ == "__main__":
-    activar_dpi_windows()
-    app = InformesWLANApp()
+    app = InformesWlanApp()
     app.mainloop()
